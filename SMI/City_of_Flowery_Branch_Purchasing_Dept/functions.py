@@ -63,6 +63,7 @@ DEFAULT_EXCLUDE_XPATHS = [
     ".//*[contains(translate(@style,'DISPLAY','display'),'display: none')]",
     ".//*[@hidden]",
     ".//*[@aria-hidden='true']",
+    ".//div[@class='sr-only']"
 ]
 
 
