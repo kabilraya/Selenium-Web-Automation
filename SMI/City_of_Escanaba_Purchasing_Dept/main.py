@@ -23,6 +23,53 @@ from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
 import re
 #make all the path 
+import atexit
+from datetime import datetime
+
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log)
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
@@ -54,6 +101,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -107,18 +155,16 @@ with SB (
         directed_link = node.xpath("./td[1]//a[@href]")[0].get("href","").strip()
         directed_link = urljoin("https://www.escanaba.org/",directed_link)
         
-        sb.uc_open_with_reconnect(directed_link)
+        sb.uc_open(directed_link)
         sb.sleep(5)
         
         page_source = sb.get_page_source()
         sb.sleep(2)
         tree = html.fromstring(page_source) 
-        file_directed_links = tree.xpath("//div[contains(@class,'bids-rfp-description-wrapper')]/following-sibling::div/div[1]//a")
+        file_links = tree.xpath("//div[contains(@class,'bids-rfp-description')]/following-sibling::div//a[contains(@href,'/media')]")
         # extra_file_link = tree.xpath("//div[@class='print__wrapper print__wrapper--pdf']//a")
         
-        print(len(file_directed_links))
-        if not file_directed_links:
-            continue
+        
         bid_details[node_idx] = {
                     "bid_no": bid_no,
                     "bid_title": bid_title,          
@@ -126,44 +172,32 @@ with SB (
                     "agency_name": module_name,
                     "files_info": {}
         }
-        for file_directed_link in file_directed_links:
-            file_directed_link = file_directed_link.get("href","").strip()
-            file_directed_link = urljoin("https://www.escanaba.org/",file_directed_link)
-            
-            sb.uc_open_with_reconnect(file_directed_link)
-            sb.sleep(5)
-            page_source = sb.get_page_source()
-            sb.sleep(2)
-            tree = html.fromstring(page_source)
-            file_links = tree.xpath("//div[@class='node__content'][.//h2[@class='banner-header']]//ul//a[not(contains(normalize-space(),'Project Site Photos'))]")
-            # file_links.extend(extra_file_link)
-            print(len(file_links))
-            for file_idx, file_link in enumerate(file_links,start = 1):
-                file_url = file_link.get("href","").strip()
-                file_url = urljoin("https://www.escanaba.org/",file_url)
-                download_name = file_url.split("/")[-1]
-                print(download_name)
-                file_hash = generate_md5_hash(ecgain = ecgains, bidno = bid_no, filename = download_name )
-                # create a session of database to check for duplication of hash and kill the session immediately
-                try:
-                    session, _ = create_database_session(database_url=smi_data_url)
-                    is_duplicate_hash = check_for_duplicate_hash(session=session, hash=file_hash)
-                    session.close()
-                    if is_duplicate_hash:
-                        print("Hash Duplication found")
-                        continue
-                except Exception as e:
-                    print(f"Session creation failed {e}")
+        
+        for file_idx, file_link in enumerate(file_links,start = 1):
+            file_url = file_link.get("href","").strip()
+            file_url = urljoin("https://www.escanaba.org/",file_url)
+            download_name = file_url.split("/")[-1]
+            print(download_name)
+            file_hash = generate_md5_hash(ecgain = ecgains, bidno = bid_no, filename = download_name )
+            # create a session of database to check for duplication of hash and kill the session immediately
+            try:
+                session, _ = create_database_session(database_url=smi_data_url)
+                is_duplicate_hash = check_for_duplicate_hash(session=session, hash=file_hash)
+                session.close()
+                if is_duplicate_hash:
+                    print("Hash Duplication found")
                     continue
-                new_file_index = len(bid_details[node_idx]["files_info"]) + 1
-
-                file = download_files(sb = sb,
-                                      file_url=file_url,
-                                      script_directory=script_directory,
-                                      download_path=download_path,
-                                      file_index=new_file_index,
-                                      file_hash=file_hash)
-                bid_details[node_idx]["files_info"].update(file)
+            except Exception as e:
+                print(f"Session creation failed {e}")
+                continue
+            new_file_index = len(bid_details[node_idx]["files_info"]) + 1
+            file = download_files(sb = sb,
+                                  file_url=file_url,
+                                  script_directory=script_directory,
+                                  download_path=download_path,
+                                  file_index=new_file_index,
+                                  file_hash=file_hash)
+            bid_details[node_idx]["files_info"].update(file)
 
     has_downloads = any(
         bid["files_info"]
