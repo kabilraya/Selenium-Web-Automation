@@ -137,7 +137,7 @@ def download_files(sb, file_url, script_directory,download_path,file_index, file
         gdown.download(file_url,downloaded_files_dir,quiet=False)
     else:
         sb.execute_script("window.open(arguments[0],'_blank');",file_url)
-        sb.switch_window(sb.driver.window_handles[-1])
+        sb.switch_to_window(sb.driver.window_handles[-1])
         
     #try downloading the file
     partial_exts = (".crdownload", ".part", ".tmp", ".download")

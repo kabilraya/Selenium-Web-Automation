@@ -17,6 +17,7 @@ from kabil_utils.db_duplicate_hash_checker import check_for_duplicate_hash
 from functions import download_files, regex_date_filter
 from urllib.parse import urljoin,urlsplit
 from datetime import datetime
+from kabil_utils.extract_date_from_textblock import extract_raw_date
 from model.smi_model import SMI
 from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
@@ -55,6 +56,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -79,16 +81,9 @@ with SB (
 
         bid_title = node.xpath("./td[2]")[0].text_content().strip()
         bid_no = node.xpath("./td[1]")[0].text_content().strip()
-        bid_due_date = node.xpath("./td[3]/p[last()]")[0].text_content().strip()
+        bid_due_date = node.xpath("./td[3]/p[last()] | ./td[3]/ul/li[last()]")[0].text_content().strip()
 
-        match = re.search(
-                r'(January|February|March|April|May|June|July|August|September|October|November|December)'
-                r'\s+\d{1,2},?\s*\d{4}'
-                r'(\s*at\s*\d{1,2}:\d{2}\s*[ap]m)?',
-                bid_due_date,
-                re.IGNORECASE
-                )
-        bid_due_date = match.group(0) if match else None
+        bid_due_date = extract_raw_date(bid_due_date)
         formatted_date = regex_date_filter(bid_due_date)
 
         date_obj = None

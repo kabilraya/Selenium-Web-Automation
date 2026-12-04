@@ -20,10 +20,59 @@ from model.smi_model import SMI
 from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
+from kabil_utils.extract_bid_number import extract_bid_no
 from kabil_utils.file_remover import delete_files_in_directory
 
 import re
 #make all the path 
+
+import atexit
+from datetime import datetime
+
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log)
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
@@ -55,6 +104,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -120,18 +170,17 @@ with SB (
         directed_link = directed_link[0].get("href","").strip()
         directed_link = urljoin("https://www.bryantar.gov/pages/bids/",directed_link)
         
-        sb.execute_script("window.open(arguments[0],'_blank')",directed_link)
+        sb.uc_open(directed_link)
         sb.sleep(5)
-        sb.switch_to_window(sb.driver.window_handles[-1])
-        sb.sleep(5)
+        
         page_source = sb.get_page_source()
         sb.sleep(3)
         tree = html.fromstring(page_source)
-        if sb.is_element_visible("//div[contains(normalize-space(), 'Additional') and contains(@class,'OutlineElement')]"):
+       
 
-            file_links = tree.xpath("//div[contains(normalize-space(), 'Additional') and contains(@class,'OutlineElement')]/following-sibling::div[.//a][not(contains(normalize-space(),'Comment'))]//a")
-        else:
-            file_links = tree.xpath("//div[@class='side-tiles']//a")
+        file_links = tree.xpath("//section[contains(@class,'bids-detail')]//a[contains(@href,'/documents')]")
+        
+            
         print(len(file_links))
         for file_idx, file_link in enumerate(file_links, start = 1):
             file_url = file_link.get("href","").strip()
