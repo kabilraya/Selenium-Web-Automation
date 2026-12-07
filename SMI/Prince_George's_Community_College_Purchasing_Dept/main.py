@@ -21,8 +21,58 @@ from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
+from kabil_utils.extract_bid_number import extract_bid_no
+from kabil_utils.extract_date_from_textblock import extract_raw_date
 import re
 #make all the path 
+
+import atexit
+from datetime import datetime
+
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log)
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
@@ -54,6 +104,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -67,7 +118,7 @@ with SB (
     page_source = sb.get_page_source()
     time.sleep(3)
     tree = html.fromstring(page_source)
-    project_nodes = tree.xpath("//div[contains(normalize-space(),'Requests for Bids') and @class='general']/following-sibling::div[.//h3]")
+    project_nodes = tree.xpath("//div[contains(normalize-space(),'Requests for Bids') and @class='general']/following-sibling::div[.//h3][2]")
     
     #Creating a top level directory which consists the top level infomation common for all the bids in one websites
     bid_details = {
@@ -79,13 +130,14 @@ with SB (
     }
     
     for node_idx, node in enumerate(project_nodes,start=1):
+        if node.xpath(".//strong[contains(normalize-space(),'Proposals Due') or contains(normalize-space(),'Bids Due') or contains(normalize-space(),'PROPOSAL DUE') or contains(normalize-space(),'Due Date for')]/following-sibling::span/text()"):
+            bid_due_date = node.xpath("//strong[contains(normalize-space(),'Proposals Due') or contains(normalize-space(),'Bids Due') or contains(normalize-space(),'PROPOSAL DUE') or contains(normalize-space(),'Due Date for')]/following-sibling::span/text()")[0].strip()
+        elif node.xpath(".//strong[contains(normalize-space(),'Proposals Due') or contains(normalize-space(),'Bids Due') or contains(normalize-space(),'PROPOSAL DUE') or contains(normalize-space(),'Due Date for')]/following-sibling::text()"):
+            bid_due_date = node.xpath("//strong[contains(normalize-space(),'Proposals Due') or contains(normalize-space(),'Bids Due') or contains(normalize-space(),'PROPOSAL DUE') or contains(normalize-space(),'Due Date for')]/following-sibling::text()")[0].strip()
+        else:
+            bid_due_date = node.xpath(".//text()[contains(normalize-space(),'Proposals Due') or contains(normalize-space(),'Bids Due') or contains(normalize-space(),'PROPOSAL DUE') or contains(normalize-space(),'Due Date for')]")[0].strip()
         
-        bid_due_date = node.xpath(".//p[contains(normalize-space(),'Proposals Due') or contains(normalize-space(),'Bids Due')] | ./div/p[1]/text()[contains(normalize-space(),'Due Date')] | .//strong[contains(normalize-space(),'PROPOSAL DUE')]/following-sibling::text()")
-
-        try:
-            bid_due_date = bid_due_date[0].text_content().strip()
-        except:
-            bid_due_date = bid_due_date[0].strip()
+            bid_due_date = extract_raw_date(bid_due_date)
         print(bid_due_date)
         formatted_date = regex_date_filter(bid_due_date)
         date_obj = None
@@ -101,16 +153,11 @@ with SB (
         if date_obj and date_obj <= datetime.today().date():
             continue
         bid_title = node.xpath(".//h3")[0].text_content().strip()
-        match = re.search(
-        r'(RFP|IFB|RFQ)\s*(?:No\.?\s*)?\d+(?:[-/.]\d+)*',
-        bid_title,
-        re.IGNORECASE
-        )
-        bid_no = match.group(0).strip() if match else bid_title[:25]
+        bid_no = extract_bid_no(bid_title)
 
         
         print(f"Bid Title: {bid_title}\nBid Number: {bid_no}\nBid Due Date: {formatted_date}")
-        file_links = node.xpath(".//a[not(contains(@href,'mailto:'))]")
+        file_links = node.xpath(".//a[contains(@href,'/media/wwwpgccedu/content-assets')]")
         if not file_links:
             continue
         bid_details[node_idx] = {
