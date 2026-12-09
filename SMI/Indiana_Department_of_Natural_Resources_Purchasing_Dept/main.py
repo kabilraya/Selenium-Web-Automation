@@ -21,7 +21,7 @@ from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
-
+from kabil_utils.check_downloadable_url import is_downloadable_file
 import re
 #make all the path
 
@@ -106,6 +106,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -138,8 +139,10 @@ with SB (
         
         bid_no = bid_title.split("-",1)[0].strip()
         
-        bid_due_date = node.xpath(".//tr[contains(normalize-space(),'bid date')]/td")[0].text_content().strip()
-        
+        bid_due_date = node.xpath(".//tr[contains(normalize-space(),'bid date')]/td[not(self::a)]")[0].text_content().strip()
+        print(bid_due_date)
+        if bid_due_date.lower() == 'n/a':
+            continue
         formatted_date = regex_date_filter(bid_due_date)
 
         date_obj = None
@@ -168,7 +171,7 @@ with SB (
                     }
         
 
-        file_links = node.xpath(".//table//a[not(contains(@href,'mailto'))]")
+        file_links = node.xpath(".//table//a[not(contains(@href,'mailto')) and not(contains(@href,'teams.microsoft.com'))]")
         if not file_links:
             continue
         print(len(file_links))
@@ -176,6 +179,9 @@ with SB (
         for file_idx, file_link in enumerate(file_links, start = 1):
             file_url = file_link.get("href","").strip()
             file_url = urljoin("https://www.in.gov/",file_url)
+            if not is_downloadable_file(sb = sb, url = file_url, debug = True):
+                print(f"{file_url} is not a downloadable link")
+                continue
             download_name = file_url.split("/")[-1]
             file_hash = generate_md5_hash(ecgain = ecgains, bidno = bid_no, filename = download_name )
             # create a session of database to check for duplication of hash and kill the session immediately

@@ -12,21 +12,52 @@ from kabil_utils.file_splitter import split_pdf
 from kabil_utils.iconverter import get_iconverted_value
 
 
+_MONTHS = (
+    r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|'
+    r'Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+)
+_TEXT_DATE = re.compile(
+    rf'\b({_MONTHS})\.?\s*(\d{{1,2}})(?:st|nd|rd|th)?\s*,?\s*(\d{{4}})',
+    re.IGNORECASE,
+)
+_ISO_DATE = re.compile(r'(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)')
+_US_DATE = re.compile(r'(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?!\d)')
+
+
 def regex_date_filter(raw_due_date: str) -> str | None:
-    try:
-        match = re.search(
-            r'(\d{1,2}/\d{1,2}/\d{4})',
-            raw_due_date
-        )
-
-        if match:
-            return match.group(1)
-
+    """Returns 'mm/dd/yyyy' or None if nothing matched."""
+    if not raw_due_date:
         return None
 
-    except Exception as e:
-        print(f"Error during parsing the date: {e}")
-        return None
+    def _build(year, month, day):
+        year = int(year)
+        if year < 100:
+            year += 2000
+        try:
+            return datetime(year, int(month), int(day)).strftime("%m/%d/%Y")
+        except ValueError as e:
+            print(f"Matched numeric pattern but failed to parse: {e}")
+            return None
+
+    m = _ISO_DATE.search(raw_due_date)          # 2026-09-09 / 2026/9/9
+    if m:
+        y, mo, d = m.groups()
+        return _build(y, mo, d)
+
+    m = _US_DATE.search(raw_due_date)           # 12/29/2026, 8/28/26, 9-09-2026
+    if m:
+        mo, d, y = m.groups()
+        return _build(y, mo, d)
+
+    m = _TEXT_DATE.search(raw_due_date)         # September 9, 2026
+    if m:
+        month, day, year = m.groups()
+        try:
+            return datetime.strptime(f"{month[:3].title()} {day} {year}", "%b %d %Y").strftime("%m/%d/%Y")
+        except ValueError as e:
+            print(f"Matched text-date pattern but failed to parse: {e}")
+
+    return None
 
 
 def santitize_file_name(url:str) -> str:

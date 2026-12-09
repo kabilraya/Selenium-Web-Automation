@@ -21,8 +21,55 @@ from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
+from kabil_utils.extract_bid_number import extract_bid_no
+#make all the path
+import atexit
+from datetime import datetime
 
-#make all the path 
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log) 
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
@@ -54,6 +101,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -67,42 +115,8 @@ with SB (
     page_source = sb.get_page_source()
     time.sleep(3)
     tree = html.fromstring(page_source)
-    project_nodes = tree.xpath("//div[@id='post']/*[self::ul or self::a or (self::div and position() > 1)]")
-    all_bids = []
-    current_bid = []
-
-    all_bids = []
-    current_bid = []
-
-    for el in project_nodes:
-        is_bid_title = (
-            el.tag == "div"
-            and el.get("class") == "elementToProof"
-        )
-
-        if is_bid_title:
-            if not el.text_content().replace("\xa0", "").strip():
-                continue
-
-            if current_bid:
-                all_bids.append(current_bid)
-                current_bid = []
-
-            current_bid.append(el)
-        elif el.tag == "ul":
-            if current_bid:
-                current_bid.append(el)
-        # 'a' tags are handled separately below, not grouped here
-
-    if current_bid:
-        all_bids.append(current_bid)
-
-    a_tags = [el for el in project_nodes if el.tag == "a"]
-    if a_tags:
-        for bid in all_bids:
-            bid.append(a_tags[0])
-    print(len(all_bids))
-    print(all_bids)
+    project_nodes = tree.xpath("//div[contains(@class,'rz-cards-row')]/div")
+   
     #Creating a top level directory which consists the top level infomation common for all the bids in one websites
     bid_details = {
     "ecgains": ecgains,
@@ -112,19 +126,41 @@ with SB (
     "server_path" : server_path
     }
    
-    for node_idx, node in enumerate(all_bids,start=1):
+    for node_idx, node in enumerate(project_nodes,start=1):
     
-        bid_title = node[0].text_content().strip()
+        bid_title = node.xpath(".//h3")[0].text_content().strip()
         
-        bid_no = bid_title.rsplit("-",1)[0].strip()
-        bid_due_date = "Not Specified"
-        print(bid_due_date)
-        print(f"{bid_title} {bid_no}")
-    
-        file_links = node[1].xpath(".//a")
-        file_links.append(node[2])
+        bid_no = extract_bid_no(bid_title)
+        bid_due_date = node.xpath("//strong[contains(normalize-space(),'End date')]/following-sibling::text()")
+        if not bid_due_date:
+            continue
+        bid_due_date = bid_due_date[0].strip()
+        formatted_date = regex_date_filter(bid_due_date)
+        date_obj = None
+        if formatted_date:
+            try:
+                date_obj = datetime.strptime(formatted_date, "%m/%d/%y").date()
+            except ValueError as e:
+                try:
+                    date_obj = datetime.strptime(formatted_date, "%m/%d/%Y").date()
+                except ValueError as e:
+                    print("Couldn't parse the error")
+                    continue
+        if date_obj and date_obj <= datetime.today().date():
+            continue
+
+        print(f"Bid Title: {bid_title}]\nBid Number: {bid_no}\nBid Due Date: {formatted_date}")
+
+        expand_button = f"//div[contains(@class,'rz-cards-row')]/div[contains(normalize-space(),'{bid_title}')]//button[contains(normalize-space(),'Expand Details')]"
+        sb.hover_and_click(hover_selector=expand_button, click_selector=expand_button)
+        sb.sleep(5)
+        live_tree = html.fromstring(sb.get_page_source())
+
+        file_links = live_tree.xpath("//div[@id='bidDetails']//a[contains(@href,'Documents')]")
+        
         print(len(file_links))
-        print(file_links)
+
+        
         if not file_links:
             continue
         bid_details[node_idx] = {
@@ -161,7 +197,9 @@ with SB (
                                   file_index=new_file_index,
                                   file_hash=file_hash)
             bid_details[node_idx]["files_info"].update(file)
-
+        sb.hover_and_click(hover_selector="//div[@id='bidDetails']//button[@aria-label='Close']", click_selector="//div[@id='bidDetails']//button[@aria-label='Close']")
+        
+        sb.sleep(5)
     has_downloads = any(
         bid["files_info"]
         for key, bid in bid_details.items()
@@ -211,11 +249,12 @@ with SB (
         )
 
         update_value(
-                    db_url=smi_record_url,
-                    query="UPDATE tbl_smirecord SET brokenFlag = :broken_flag_value, server = :server_value WHERE ecgain = :ecgain_value AND moduleName = :module_name_value",
-                    new_values={"broken_flag_value": 0, "server_value": "nplproductionSelenium1"},
-                    condition_values={"ecgain_value": ecgains, "module_name_value": module_name.split(".")[0]},
-                    )
+                            db_url=smi_record_url, 
+                            query="UPDATE tbl_smirecord SET brokenFlag = :broken_flag_value, server = :server_value, " \
+                            "baseURL = :baseURL_value WHERE ecgain = :ecgain_value AND moduleName = :module_name_value", 
+                            new_values={"broken_flag_value": 0, "server_value": "nplproductionSelenium1", "baseURL_value": main_url}, 
+                            condition_values={"ecgain_value": ecgains, "module_name_value": module_name.split(".")[0]},
+                            )
         delete_files_in_directory(download_path)
     
         print("Scraping Successful")
