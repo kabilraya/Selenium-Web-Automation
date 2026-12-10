@@ -142,10 +142,10 @@ with SB (
         if text.startswith("Project:"):
             current["bid_title"] = text.split(":",1)[-1].strip()
             current["bid_no"] = current["bid_title"][:25].strip()
-        elif text.startswith("Closing Date:"):
+        elif text.startswith("Closing Date:") or text.startswith("Due Date"):
             current["bid_due_date"]  = text.split(":",1)[-1].strip()
         elif p_tag.xpath("./a"):
-            file_link = p_tag.xpath("./a[not(contains(@href,'mailto'))]")
+            file_link = p_tag.xpath("./a[not(contains(@href,'mailto')) and not(contains(@href,'tel:')) and not(contains(@href,'email:'))]")
             current["file_links"].extend(file_link)
         else:
             continue
