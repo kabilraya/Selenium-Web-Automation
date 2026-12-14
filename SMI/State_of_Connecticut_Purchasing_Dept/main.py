@@ -160,13 +160,13 @@ def fetch_docs(bid):
     r.raise_for_status()
     data = r.json()
 
-    response_file = os.path.join(
-        script_directory,
-        f"api_response_{bid}.json"
-    )
+    # response_file = os.path.join(
+    #     script_directory,
+    #     f"api_response_{bid}.json"
+    # )
 
-    with open(response_file, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+    # with open(response_file, "w", encoding="utf-8") as f:
+    #     json.dump(data, f, indent=2, ensure_ascii=False)
 
     records = data.get("records", [])
 
@@ -236,7 +236,7 @@ def get_bid_id(bidno):
 
 def build_download_button(filename):
     
-    return f"//ul[@class='custom-collection']/li//a[contains(normalize-space(),'{filename}')]"
+    return f"//ul[@class='custom-collection']/li//a[contains(normalize-space(.),normalize-space('{filename}'))]"
 
 
 def open_bid_page(sb, page_url):

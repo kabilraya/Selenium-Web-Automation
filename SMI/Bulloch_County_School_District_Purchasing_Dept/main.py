@@ -58,6 +58,7 @@ with SB (
     guest_mode=False,
     disable_features = "ChromePDFViewer",
     external_pdf = True,
+    chromium_arg="--disable-popup-blocking",
     locale = "en",
 ) as sb:
     sb.uc_open_with_reconnect(main_url, reconnect_time=6)
@@ -70,7 +71,7 @@ with SB (
     page_source = sb.get_page_source()
     time.sleep(3)
     tree = html.fromstring(page_source)
-    nodes = tree.xpath("//main[contains(normalize-space(),'Current Open Bids')]/div/div/section[position()>1]")
+    nodes = tree.xpath("//section[contains(normalize-space(),'Current Bid Opportunities')]/following-sibling::section")
     
 
     #Creating a top level directory which consists the top level infomation common for all the bids in one websites
@@ -87,7 +88,17 @@ with SB (
         bid_title = node.xpath("./header")[0].text_content().strip()
 
         bid_no = bid_title[:25].strip()
-        bid_due_date = node.xpath(".//p[contains(normalize-space(),'Submitting Bids')] | .//li[contains(normalize-space(),'bids will be publicly opened')] | //div[contains(normalize-space(),'Bid Deadline')][./strong]")[0].text_content().strip()
+        
+        if node.xpath(f".//li[contains(normalize-space(),'The bids will be publicly opened') or contains(normalize-space(),'Bid Due')]"):
+            base_bid_due_string = "//li[contains(normalize-space(),'The bids will be publicly opened') or contains(normalize-space(),'Bid Due')]"
+            bid_due_date = node.xpath(f".{base_bid_due_string}")[0].text_content().strip()
+        elif node.xpath(".//p[contains(normalize-space(),'Submitting Bids') or contains(normalize-space(),'Bid Deadline') or contains(normalize-space(),'Deadline for Proposals')]"):
+            base_bid_due_string = "//p[contains(normalize-space(),'Submitting Bids') or contains(normalize-space(),'Bid Deadline') or contains(normalize-space(),'Deadline for Proposals')]"
+            if node.xpath(f".{base_bid_due_string}/following-sibling::*[1][self::ul]"):
+                bid_due_date = node.xpath(f".{base_bid_due_string}/following-sibling::*[1][self::ul]")[0].text_content().strip()
+            else:
+                bid_due_date = node.xpath(f".{base_bid_due_string}")[0].text_content().strip()
+        
         bid_due_date = extract_raw_date(bid_due_date)
 
         print(bid_due_date)
@@ -109,7 +120,7 @@ with SB (
                 continue
         print(f"Bid Title: {bid_title}\nBid Number: {bid_no}\nBid Due Date: {formatted_date}") 
       
-        file_links = node.xpath(".//a[@aria-describedby='audioeye_pdf_message']")
+        file_links = node.xpath(".//a[contains(@href,'/resource-manager/view')]")
         print(len(file_links))
         # print(len(node.xpath(".//a")), len(node.xpath(".//a[@aria-describedby]")))
         # for a in node.xpath(".//a")[:5]:

@@ -120,7 +120,7 @@ with SB (
     page_source = sb.get_page_source()
     sb.sleep(2)
     tree = html.fromstring(page_source)
-    project_nodes = tree.xpath("//h2[contains(normalize-space(),'Current')]/following-sibling::div[1]//div[contains(@class,'list-item')]")
+    project_nodes = tree.xpath("//div[@role='listitem']")
     
     #Creating a top level directory which consists the top level infomation common for all the bids in one websites
     bid_details = {
