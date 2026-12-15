@@ -20,6 +20,7 @@ import pyautogui
 from pyautogui import ImageNotFoundException
 from kabil_utils.iconverter import get_iconverted_value
 from seleniumbase.common.exceptions import ElementNotVisibleException
+from kabil_utils.check_downloadable_url import is_downloadable_file
 COCO_CLASSES = {
     1: "person",
     2: "bicycle",
@@ -108,12 +109,7 @@ CAPTCHA_TIMEOUT = 7
 IMAGE_FOLDER = "images"
 CAPTCHA_API_URL = "http://127.0.0.1:8000"
 
-def is_direct_download_link(url:str):
-    parsed_url = urlparse(url) # Parse the url into a dictionary having "domain", "protocol", "path", "query-params"
-    path = parsed_url.path #Gets the path
-    extension = os.path.splitext(path)[1].lower()
 
-    return extension != ""
 
 def get_label_and_grid_size(sb) -> Tuple[str, Tuple[int, int], bool]:
     """Extracts target label and grid configuration from reCAPTCHA."""
@@ -354,8 +350,22 @@ def form_filling(sb ,
 
 
 
+MAX_CAPTCHA_ATTEMPTS = 3
+AUDIO_ERROR_XPATH = "//div[contains(@class,'rc-audiochallenge-error-message')]"
+RELOAD_XPATH = "//button[@id='recaptcha-reload-button']"
+
+
+def get_audio_captcha_error(sb) -> Optional[str]:
+    """Returns the visible error text in the audio challenge, or None."""
+    try:
+        if sb.is_element_visible(AUDIO_ERROR_XPATH):
+            return sb.get_text(AUDIO_ERROR_XPATH).strip() or None
+    except Exception:
+        # challenge iframe gone (solved) or element missing -> no error
+        pass
+    return None
+
 def solve_captcha(sb):
-    
     iframe_one_xpath = "//iframe[@title='reCAPTCHA']"
     iframe_two_xpath = "//iframe[contains(@title, 'challenge')]"
     checkbox_xpath = "//span[contains(@class, 'recaptcha-checkbox')]"
@@ -363,97 +373,139 @@ def solve_captcha(sb):
     play_button = "//button[@aria-labelledby='audio-instructions rc-response-label']"
 
     def is_captcha_solved():
-        """This checks whether or not the Captcha is solved by checking the chekbox (Checked->True, Not Checked->False)
-
-        Args:
-            Inner helper function so can access anything (ReadOnly)
-        Returns:
-            _type_: _description_
-        """
+        """Checks the reCAPTCHA checkbox state (checked -> True, otherwise False).
+        Must be called while SB is inside the checkbox iframe."""
         try:
             checked_checkbox = "//span[@id='recaptcha-anchor' and @aria-checked='true']"
-            checked = sb.wait_for_element_present(checked_checkbox,timeout = 5)
+            checked = sb.wait_for_element_present(checked_checkbox, timeout=5)
             if checked:
                 print("The checkbox is checked")
                 return True
-            
-        except Exception as e:
+            return False
+        except Exception:
             return False
 
-    # We switch to the default content outside from all the iframes
-
+    # Start from the top-level document, outside every iframe
     sb.switch_to_default_content()
 
-    #switch to the iframe with a certain timeout mentioned
-    # SB automatically waits for the iframe to be available
-    # In Selenium: WebdriverWait(drive,timeout).until(EC.frame_to_be_available_and_switch_to_it(By.XPATH,xpath_to_iframe))
-    # In SeleniumBase
-
-    sb.switch_to_frame(iframe_one_xpath,timeout = 5)
+    # Click the checkbox inside the first iframe
+    sb.switch_to_frame(iframe_one_xpath, timeout=5)
     sb.hover_and_click(hover_selector=checkbox_xpath, click_selector=checkbox_xpath)
     time.sleep(3)
-    #Checks if the captcha is solved
+
+    # The checkbox alone may be enough (no challenge shown)
     if is_captcha_solved():
         print("Captcha is solved")
-        #switch to the default window
         sb.switch_to_default_content()
+        sb.wait_for_element_visible("//button[@type='submit']", timeout=15)
+        sb.click("//button[@type='submit']")
         return True
 
     time.sleep(3)
     sb.switch_to_default_content()
-    #switch to the inner frame
-    sb.switch_to_frame(iframe_two_xpath,timeout = 5)
-    
-    #Check if the element is present or not
-    audio_challenge = sb.wait_for_element_present(audio_xpath,timeout = 5)
 
+    # Switch to the challenge iframe
+    sb.switch_to_frame(iframe_two_xpath, timeout=5)
+
+    audio_challenge = sb.wait_for_element_present(audio_xpath, timeout=5)
     if not audio_challenge:
         print("No audio challenge. Couldn't solve the captcha")
-        return False #For now lets return we will solve by grid challenge as a fallback process
+        sb.switch_to_default_content()
+        return False  # fallback to the grid challenge can go here later
 
-    sb.hover_and_click(hover_selector = audio_xpath,click_selector = audio_xpath, timeout = 5)
+    sb.hover_and_click(hover_selector=audio_xpath, click_selector=audio_xpath, timeout=5)
 
-    
+    for attempt in range(1, MAX_CAPTCHA_ATTEMPTS + 1):
+        print(f"Captcha attempt {attempt}/{MAX_CAPTCHA_ATTEMPTS}")
 
-    #See if the play button is clickable or not
-    sb.wait_for_element_clickable(play_button, timeout = 5)
-    audio_text = audio_solver(sb)
+        try:
+            sb.wait_for_element_clickable(play_button, timeout=5)
+            audio_text = audio_solver(sb)
+        except Exception as e:
+            print(f"Audio challenge not ready: {e}")
+            audio_text = ""
 
-    #Fill out the form with the audio text
-    if audio_text:
-            sb.type("//input[@id='audio-response']",audio_text)
+        if audio_text:
+            sb.type("//input[@id='audio-response']", audio_text)
             sb.click("//button[@id='recaptcha-verify-button']")
+            sb.sleep(2)  # give reCAPTCHA time to show an error
 
-            sb.switch_to_default_content()
-            sb.wait_for_element_present(
-    "//button[@type='submit']",
-    timeout=15
-)
+            error_msg = get_audio_captcha_error(sb)
+            if not error_msg:
+                # No error -> solved. Leave the iframe and submit the form.
+                sb.switch_to_default_content()
+                sb.wait_for_element_present("//button[@type='submit']", timeout=15)
+                sb.wait_for_element_visible("//button[@type='submit']", timeout=15)
+                sb.click("//button[@type='submit']")
+                return True
 
-            sb.wait_for_element_visible(
-                "//button[@type='submit']",
-                timeout=15
-            )
-            sb.click("//button[@type='submit']")
-            return True
-    else:
-        return False
-
-
-def regex_date_filter(raw_due_date:str) -> str:
-    try:
-        match = re.search(r'(\d{1,2}/\d{1,2}/\d{4})', raw_due_date)
-
-        if match:
-            date_str = match.group(0) #groups the matches into a single string
-            parsed_date = datetime.strptime(date_str, "%m/%d/%Y")
-            due_date = f"{parsed_date.month}/{parsed_date.day}/{parsed_date.year}"
+            print(f"Captcha error: {error_msg}")
         else:
-            due_date = None
+            print("No audio text recognised")
 
-        return due_date
-    except Exception as e:
-        print("error during parsing the date")
+        # This attempt failed: request a fresh audio clip and retry
+        if attempt < MAX_CAPTCHA_ATTEMPTS:
+            try:
+                sb.click(RELOAD_XPATH, timeout=3)
+                sb.sleep(2)
+            except Exception as e:
+                print(f"Could not reload captcha: {e}")
+                break
+
+    print("Captcha failed after all attempts")
+    sb.switch_to_default_content()
+    return False
+
+
+_MONTHS = (
+    r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|'
+    r'Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+)
+_TEXT_DATE = re.compile(
+    rf'\b({_MONTHS})\.?\s*(\d{{1,2}})(?:st|nd|rd|th)?\s*,?\s*(\d{{4}})',
+    re.IGNORECASE,
+)
+_ISO_DATE = re.compile(r'(?<!\d)(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?!\d)')
+_NUMERIC_DATE = re.compile(r'(?<!\d)(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?!\d)')
+
+
+def regex_date_filter(raw_due_date: str) -> str | None:
+    """
+    Extracts a date from text such as:
+      - '9/09/2026', '8/28/26 at 10:00 am'
+      - 'September 9, 2026'
+      - 'Friday, May 1st, 2026 @ 3:00PM CST'
+    Returns 'mm/dd/yyyy', or None if nothing matched.
+    """
+    if not raw_due_date:
+        return None
+
+    m = _ISO_DATE.search(raw_due_date)
+    if m:
+        year, month, day = m.groups()
+        try:
+            return datetime.strptime(f"{year}/{month}/{day}", "%Y/%m/%d").strftime("%m/%d/%Y")
+        except ValueError as e:
+            print(f"Matched ISO pattern but failed to parse: {e}")
+    m = _NUMERIC_DATE.search(raw_due_date)
+    if m:
+        month, day, year = m.groups()
+        fmt = "%m/%d/%Y" if len(year) == 4 else "%m/%d/%y"
+        try:
+            return datetime.strptime(f"{month}/{day}/{year}", fmt).strftime("%m/%d/%Y")
+        except ValueError as e:
+            print(f"Matched numeric pattern but failed to parse: {e}")
+
+    m = _TEXT_DATE.search(raw_due_date)
+    if m:
+        month, day, year = m.groups()
+        try:
+            # first 3 letters covers "May", "Sept", "September", etc.
+            return datetime.strptime(f"{month[:3].title()} {day} {year}", "%b %d %Y").strftime("%m/%d/%Y")
+        except ValueError as e:
+            print(f"Matched text-date pattern but failed to parse: {e}")
+
+    return None
 
 
 def santitize_file_name(url:str) -> str:
@@ -486,7 +538,7 @@ def download_files(sb, file_url, script_directory,download_path,file_index, file
                 file[file_index] = {
                     "file_name" : file_name,
                     "sanitized_file_name" : file_name,
-                    "file_url" : url,
+                    "file_url" : file_url,
                     "file_size" : f"{mb_size:.2f} MB",
                     "md5_hash" : file_hash,
                     "iconverted" : iconverted
@@ -497,7 +549,7 @@ def download_files(sb, file_url, script_directory,download_path,file_index, file
             file[file_index] = {
                 "file_name" : os.path.basename(file_path),
                 "sanitized_file_name" : os.path.basename(file_path),
-                "file_url" : url,
+                "file_url" : file_url,
                 "file_size" : f"{mb_size:.2f} MB",
                 "md5_hash" : file_hash,
                 "iconverted" : iconverted
@@ -506,7 +558,7 @@ def download_files(sb, file_url, script_directory,download_path,file_index, file
 
     #check for extension or the last part of the URL
 
-    is_direct_download = is_direct_download_link(url=file_url)
+    
 
     #we take the current window handle id to return to this handle
     #Here "main_window" is the main tab we open at the beginning of the scraping
@@ -519,9 +571,8 @@ def download_files(sb, file_url, script_directory,download_path,file_index, file
     sb.execute_script("window.open(arguments[0], '_blank');",file_url)
     sb.sleep(5)
     sb.switch_to_window(sb.driver.window_handles[-1])
-    url = sb.get_current_url()
-    print(f"Current URL is {url}")
-    if not is_direct_download:
+    
+    if not is_downloadable_file(sb=sb, url=file_url, debug=True ):
         print("Direct Download link not found")
         print("Form Filling and Captcha handling being done")
 
@@ -580,7 +631,9 @@ def download_files(sb, file_url, script_directory,download_path,file_index, file
     
     #close the download tab and return to the main window
     try:
-        sb.close()
+        if len(sb.driver.window_handles) > 1:
+
+            sb.driver.close()
     except Exception as e:
         pass
     sb.switch_to_window(main_window)
