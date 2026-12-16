@@ -1,6 +1,7 @@
 from urllib.parse import quote
 import boto3
 import os
+import threading
 def boto_client_insertion(
         bid_no:str,
         download_dir:str,
@@ -38,5 +39,17 @@ def boto_client_insertion(
     do_path = os.path.join(server_path,quote(str(bid_no)[:25]))
     s3.put_object(Bucket = "generaldatasl",Key=f'{do_path}')
     bid_location = os.path.join(do_path,filename).replace("\\","/")
-    s3.upload_file(file_path,"generaldatasl",bid_location)
+    total = os.path.getsize(file_path)
+    sent = 0
+    lock = threading.Lock()
+
+    def progress(n):
+        nonlocal sent
+        with lock:
+            sent += n
+            print(f"\r{filename}: {sent / total:.0%}", end="", flush=True)
+
+    print(f"Uploading {filename} ({total / 1024 / 1024:.1f} MB)")
+    s3.upload_file(file_path, "generaldatasl", bid_location, Callback=progress)
+    print()
     print(bid_location)
