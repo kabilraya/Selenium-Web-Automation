@@ -19,12 +19,59 @@ from datetime import datetime
 from model.smi_model import SMI
 from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 
-
+from kabil_utils.extract_bid_number import extract_bid_no
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
 import re
 #make all the path 
+import atexit
+from datetime import datetime
+
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log)
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
@@ -46,13 +93,7 @@ env_path = os.path.join(script_directory,".env")
 ] = get_env(env_path)
 
 download_path=os.path.join(script_directory, "download")
-PREFIXES = r"(?:BID|RFP|RFQ|RFQual\w*|RFI|RFB|ITB|IFB|IFQ|ITQ|SOLICITATION|PROPOSAL|QUOTE)"
 
-BID_NO_RE = re.compile(
-rf"^\s*(?:{PREFIXES}\b\s*(?:NO\.?|NUMBER|#)?\s*[:#\-]?\s*)?"   # optional label
-r"([A-Z]{0,4}\d[\w\-/.]*)",                                    # the bid number
-re.I,
-)
 with SB (
     uc = True,
     test = True,
@@ -62,6 +103,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -90,8 +132,8 @@ with SB (
     for node_idx, node in enumerate(project_nodes,start=1):
         
         bid_title = node.xpath("./td[1]//a[@href]")[0].text_content().strip()
-        m = BID_NO_RE.match(bid_title)
-        bid_no = m.group(1).rstrip(".-/") if m else bid_title[:25]
+        
+        bid_no = extract_bid_no(bid_title)
         
         bid_due_date = node.xpath("./td[3]/span")[0].text_content().strip()
         formatted_date = regex_date_filter(bid_due_date)
@@ -114,7 +156,7 @@ with SB (
         sb.uc_open_with_reconnect(directed_link)
         sb.sleep(5)
         live_tree = html.fromstring(sb.get_page_source())
-        file_links = live_tree.xpath(".//ul[@class='field__items']//a")
+        file_links = live_tree.xpath("//article[contains(@class,'node--type-bids-rfp')]//a[contains(@href,'/media/')]")
         print(len(file_links))
         if not file_links:
             continue
