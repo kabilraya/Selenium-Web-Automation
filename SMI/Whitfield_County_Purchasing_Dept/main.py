@@ -30,6 +30,8 @@ import re
 import atexit
 from datetime import datetime
 
+
+
 class Tee:
     """Writes everything to both the terminal and a log file."""
     def __init__(self, stream, log_file):
