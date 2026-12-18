@@ -13,7 +13,7 @@ from kabil_utils.get_env import get_env
 from kabil_utils.md5_generator import generate_md5_hash
 from kabil_utils.session_creator import create_database_session
 from kabil_utils.db_duplicate_hash_checker import check_for_duplicate_hash
-from functions import download_files,regex_date_filter
+from functions import download_files, regex_date_filter
 from urllib.parse import urljoin,quote
 from datetime import datetime
 from model.smi_model import SMI
@@ -21,15 +21,66 @@ from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
-
+from kabil_utils.extract_bid_number import extract_bid_no
+from kabil_utils.extract_date_from_textblock import extract_raw_date
+from kabil_utils.check_downloadable_url import is_downloadable_file
 import re
+from dotenv import load_dotenv
 #make all the path 
+
+import atexit
+from datetime import datetime
+
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log)
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
 script_directory = os.path.dirname(script_path)
 env_path = os.path.join(script_directory,".env")
-
+load_dotenv()
 [
     ecgains,
     module_name,
@@ -46,6 +97,7 @@ env_path = os.path.join(script_directory,".env")
 
 download_path=os.path.join(script_directory, "download")
 
+
 with SB (
     uc = True,
     test = True,
@@ -54,6 +106,7 @@ with SB (
     undetectable= True,
     xvfb=False,
     guest_mode=False,
+    chromium_arg= "--disable-popup-blocking",
     disable_features = "ChromePDFViewer",
     external_pdf = True,
     locale = "en",
@@ -61,18 +114,14 @@ with SB (
     sb.uc_open_with_reconnect(main_url, reconnect_time=6)
 
     sb.uc_gui_click_captcha()
-    sb.sleep(5)
+    sb.sleep(3)
     sb.switch_to_default_content()
-    sb.sleep(3)
-    
-    sb.sleep(2)
+    sb.sleep(5)
     page_source = sb.get_page_source()
-    
+    sb.sleep(2)
     tree = html.fromstring(page_source)
-    sb.sleep(3)
+    project_nodes = tree.xpath("//table[@class]/tbody/tr")
     
-    bid_nodes = tree.xpath("//table[contains(@class,'views-table')]/tbody/tr")
-    print(len(bid_nodes))
     #Creating a top level directory which consists the top level infomation common for all the bids in one websites
     bid_details = {
     "ecgains": ecgains,
@@ -81,12 +130,20 @@ with SB (
     "download_path" : download_path,
     "server_path" : server_path
     }
-    
-    for node_idx, node in enumerate(bid_nodes,start=1): 
-        bid_due_date = node.xpath("./td[3]/span")[0].text_content().strip()
-                
-        formatted_date = regex_date_filter(bid_due_date)
+    seen_bid_no = set()
+    for node_idx, node in enumerate(project_nodes,start=1):
+        
 
+        
+        bid_title = node.xpath("./td[1]")[0].text_content().strip()
+        
+        bid_no = bid_title[:25].strip()
+        
+        bid_due_date = node.xpath("./td[3]")[0].text_content().strip()
+       
+        
+        
+        formatted_date = regex_date_filter(bid_due_date)
         date_obj = None
         if formatted_date:
             try:
@@ -95,46 +152,44 @@ with SB (
                 try:
                     date_obj = datetime.strptime(formatted_date,"%m/%d/%Y").date()
                 except ValueError as e:
-                    print("Couldn't parse the given date")
+                    print(f"Date cannot be parsed with error {e}")
                     continue
-
         if date_obj and date_obj <= datetime.today().date():
             continue
+        
+        print(f"Bid Title: {bid_title}\nBid Number: {bid_no}\nBid Due Date: {formatted_date}")
+       
+        
+        directed_link = node.xpath("./td[1]//a[@href]")[0].get("href","").strip()
+        directed_link = urljoin("https://www.decaturga.com/", directed_link)
+        sb.uc_open(directed_link)
+        sb.sleep(5)
+        live_tree = html.fromstring(sb.get_page_source())
 
-        bid_title = node.xpath("./td[1]//a")[0].text_content().strip()
-        
-        bid_no = bid_title[:25].strip()
-        
-        
-
-
-        print(f"Bid Title: {bid_title}\nBid No.:{bid_no}\nBid Due Date: {formatted_date}")  
-    
-        bid_details[node_idx] = {
-                        "bid_no": bid_no,
-                        "bid_title": bid_title,          
-                        "bid_due_date": formatted_date,        
-                        "agency_name": module_name,
-                        "files_info": {}
-                    }
-        
-        directed_link = node.xpath("./td[1]//a")[0].get("href","").strip()
-        directed_link = urljoin("https://www.decaturga.com/",directed_link)
-        sb.uc_open_with_reconnect(directed_link)
-        sb.sleep(10)
-        sb.uc_gui_click_captcha()
-        sb.sleep(3)
-        sb.switch_to_default_content()
-        sb.sleep(3)
-        page_source = sb.get_page_source()
-        sb.sleep(2)
-        tree = html.fromstring(page_source)
-        file_links = tree.xpath("//article[./div[contains(@class,'bids-rfp-description-wrapper')]]//div[@class='node__content']//a[not(contains(@href,'mailto:'))]")
+        file_links = live_tree.xpath("//article[contains(@class,'node--type-bids-rfp')]//a[contains(@href,'/media/')]")
         print(len(file_links))
+        if not file_links:
+            continue
+        bid_details[node_idx] = {
+            "bid_no": bid_no,
+            "bid_title": bid_title,          
+            "bid_due_date": formatted_date,        
+            "agency_name": module_name,
+            "files_info": {}
+        }
+        
+        
+        
+        
+        
         for file_idx, file_link in enumerate(file_links, start = 1):
             file_url = file_link.get("href","").strip()
+            
             file_url = urljoin("https://www.decaturga.com/",file_url)
+            file_url = quote(file_url,safe="/:?&=#%")
+            
             download_name = file_url.split("/")[-1]
+            print(download_name)
             file_hash = generate_md5_hash(ecgain = ecgains, bidno = bid_no, filename = download_name )
             # create a session of database to check for duplication of hash and kill the session immediately
             try:
@@ -150,14 +205,13 @@ with SB (
             new_file_index = len(bid_details[node_idx]["files_info"]) + 1
             
             file = download_files(sb = sb,
-                                  file_url=file_url, 
+                                  file_url=file_url,
                                   script_directory=script_directory,
                                   download_path=download_path,
                                   file_index=new_file_index,
-                                  file_hash=file_hash,
-            )
+                                  file_hash=file_hash)
             bid_details[node_idx]["files_info"].update(file)
-        
+
     has_downloads = any(
         bid["files_info"]
         for key, bid in bid_details.items()
@@ -174,7 +228,7 @@ with SB (
             json.dump(bid_details, json_file, indent=4, ensure_ascii=False)
 
         print(f"JSON saved to: {json_path}")
-        
+
         bid_counts = extract_from_json_and_insert(
             json_path=json_path,
             db_url=smi_data_url,
@@ -207,9 +261,10 @@ with SB (
         )
 
         update_value(
-                    db_url=smi_record_url,
-                    query="UPDATE tbl_smirecord SET baseURL = :baseURL_value, brokenFlag = :broken_flag_value, server = :server_value WHERE ecgain = :ecgain_value AND moduleName = :module_name_value",
-                    new_values={"broken_flag_value": 0, "server_value": "nplproductionSelenium1", "baseURL_value":main_url},
+                    db_url=smi_record_url, 
+                    query="UPDATE tbl_smirecord SET brokenFlag = :broken_flag_value, server = :server_value, " \
+                    "baseURL = :baseURL_value WHERE ecgain = :ecgain_value AND moduleName = :module_name_value", 
+                    new_values={"broken_flag_value": 0, "server_value": "nplproductionSelenium1", "baseURL_value": main_url}, 
                     condition_values={"ecgain_value": ecgains, "module_name_value": module_name.split(".")[0]},
                     )
         delete_files_in_directory(download_path)
