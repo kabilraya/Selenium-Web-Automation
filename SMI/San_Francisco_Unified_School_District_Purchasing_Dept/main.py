@@ -15,15 +15,62 @@ from kabil_utils.md5_generator import generate_md5_hash
 from kabil_utils.session_creator import create_database_session
 from kabil_utils.db_duplicate_hash_checker import check_for_duplicate_hash
 from functions import download_files, regex_date_filter, is_downloadable_file
-from urllib.parse import urljoin,urlsplit
+from urllib.parse import urljoin,urlsplit, urlparse
 from datetime import datetime
 from model.smi_model import SMI
 from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
-
+from kabil_utils.extract_bid_number import extract_bid_no
 #make all the path 
+import atexit
+from datetime import datetime
+
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log)
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
@@ -55,6 +102,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -71,7 +119,7 @@ with SB (
     tree = html.fromstring(page_source)
 
     
-    project_nodes = tree.xpath("//table/tbody/tr[contains(normalize-space(),'09/08/2026')]/preceding-sibling::tr")
+    project_nodes = tree.xpath("//table/tbody/tr")
 
     #Creating a top level directory which consists the top level infomation common for all the bids in one websites
     bid_details = {
@@ -85,13 +133,22 @@ with SB (
     for node_idx, node in enumerate(project_nodes,start=1):
         
         
-        
-        bid_title = node.xpath("./td[1]/p")[0].text_content().strip()
-        
-        bid_no = bid_title.rsplit("(",1)[-1].strip()
-        bid_no = bid_no.rsplit(")",1)[0].strip()
-        bid_due_date = node.xpath("./td[3]")[0].text_content().strip()
-        
+        cell = node.xpath("./td[3]")[0]
+
+# drop crossed-out (old) dates
+        struck = cell.xpath(
+            ".//s | .//strike | .//del | "
+            ".//*[contains(translate(@style, ' ', ''), 'line-through')]"
+        )
+        for el in struck:
+            el.drop_tree()   # keeps any text that follows the tag
+
+        parts = cell.xpath(".//p") or [cell]
+        bid_due_date = " ".join(p.text_content() for p in parts)
+        bid_due_date = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", bid_due_date)
+        bid_due_date = " ".join(bid_due_date.split())
+        if not bid_due_date:
+            continue
         formatted_date = regex_date_filter(bid_due_date)
         date_obj = None
         if formatted_date:
@@ -105,7 +162,15 @@ with SB (
                     continue
         if date_obj and date_obj <= datetime.today().date():
             continue
-        print(f"Bid Title: {bid_title}\nBid Number: {bid_no}\nBid Due Date: {formatted_date}")
+        bid_title = node.xpath("./td[1]/p[string-length(normalize-space()) > 1]")
+        bid_title = " ".join(p.text_content().strip() for p in bid_title)
+        
+        bid_no = bid_title.rsplit("(",1)[-1].strip()
+        bid_no = bid_no.strip(")")
+        
+        
+        
+        print(f"Bid Title: {bid_title}\nBid Number: {bid_no}\nBid Due Date: {formatted_date}\n")
     
     
         
@@ -123,8 +188,12 @@ with SB (
         for file_idx, file in enumerate(file_links, start = 1):
             file_url = file.get("href","").strip()
             file_url = urljoin("https://www.sfusd.edu/",file_url)
-            
-            download_name = file_url.split("/")[-2]
+            parsed_url = urlparse(file_url)
+            google_hosts = ["drive.google.com", "docs.google.com"]
+            if parsed_url.netloc.lower() in google_hosts:
+                download_name = file_url.split("/")[-2]
+            else:
+                download_name = file_url.split("/")[-1]
             print(download_name)
             file_hash = generate_md5_hash(ecgain = ecgains, bidno = bid_no, filename = download_name )
             # create a session of database to check for duplication of hash and kill the session immediately
