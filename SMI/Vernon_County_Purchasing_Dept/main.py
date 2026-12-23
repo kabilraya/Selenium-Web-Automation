@@ -105,6 +105,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -133,7 +134,7 @@ with SB (
 
         
         bid_title = node.xpath("./td[1]/a[@href]")[0].text_content().strip()
-        bid_no = extract_bid_no(bid_title)
+        bid_no = bid_title[:25].strip()
         
         bid_due_date = node.xpath("./td[3]")[0].text_content().strip()
         

@@ -102,6 +102,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -167,7 +168,7 @@ with SB (
         for directed_link in directed_links:
             directed_url = directed_link.get("href","").strip()
             directed_url = urljoin("https://www.bremertonwa.gov/",directed_url)
-            sb.uc_open_with_reconnect(directed_url)
+            sb.uc_open(directed_url)
             sb.sleep(3)
             sb.uc_gui_click_captcha()
             sb.sleep(3)

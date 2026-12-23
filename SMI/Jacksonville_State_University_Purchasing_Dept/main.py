@@ -106,6 +106,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -131,7 +132,12 @@ with SB (
     seen_bid_no = set()
     for node_idx, node in enumerate(project_nodes,start=1):
         bid_title = node.xpath(".//a")[0].text_content().strip()
-        bid_due_date = node.xpath("./text()[last()] | ./span[2]/text()")[0].strip()
+
+        if bid_due_date := node.xpath("./span/text()"):
+            bid_due_date = bid_due_date[0].strip()
+        else:
+            bid_due_date = node.xpath("./span/following-sibling::text()[1]")[0].strip()
+
         bid_due_date = extract_raw_date(bid_due_date)
         bid_no = extract_bid_no(bid_title)
         formatted_date = regex_date_filter(bid_due_date)
