@@ -13,17 +13,63 @@ from kabil_utils.get_env import get_env
 from kabil_utils.md5_generator import generate_md5_hash
 from kabil_utils.session_creator import create_database_session
 from kabil_utils.db_duplicate_hash_checker import check_for_duplicate_hash
-from functions import download_files, regex_date_filter, save_nodes_as_pdf,santitize_file_name,is_downloadable_file
-from urllib.parse import urljoin,urlsplit
+from functions import download_files, regex_date_filter, save_nodes_as_pdf,santitize_file_name
 from datetime import datetime
 from model.smi_model import SMI
-from kabil_utils.vpn_required_db_insertion import extract_from_json_and_add_to_db
-from kabil_utils.vpn_disconnet import disconnect_vpn
+from kabil_utils.check_downloadable_url import is_downloadable_file
+from kabil_utils.extract_and_insertion import extract_from_json_and_insert
 from kabil_utils.record_data_insertion import insert_into_record_db
 from kabil_utils.db_value_updater import update_value
 from kabil_utils.file_remover import delete_files_in_directory
+from urllib.parse import urljoin
+#make all the path
+import atexit
+from datetime import datetime
 
-#make all the path 
+class Tee:
+    """Writes everything to both the terminal and a log file."""
+    def __init__(self, stream, log_file):
+        self.stream = stream
+        self.log_file = log_file
+
+    def write(self, data):
+        self.stream.write(data)
+        self.log_file.write(data)
+        self.log_file.flush()   # so logs survive a crash
+
+    def flush(self):
+        self.stream.flush()
+        self.log_file.flush()
+
+    def isatty(self):
+        return self.stream.isatty()
+
+    def __getattr__(self, name):
+        # fall back to the original stream for anything else (fileno, encoding, etc.)
+        return getattr(self.stream, name)
+
+
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs.txt")
+log_file = open(log_path, "a", encoding="utf-8")   # "a" = append, keeps old runs
+
+log_file.write(f"\n{'=' * 70}\n")
+log_file.write(f"RUN STARTED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+log_file.write(f"{'=' * 70}\n")
+log_file.flush()
+
+sys.stdout = Tee(sys.__stdout__, log_file)
+sys.stderr = Tee(sys.__stderr__, log_file)
+
+
+def _close_log():
+    log_file.write(f"\nRUN ENDED: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    log_file.flush()
+    # put the real streams back BEFORE closing, so late shutdown output is safe
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log_file.close()
+
+atexit.register(_close_log) 
 start_time = time.perf_counter()
 
 script_path = os.path.abspath(__file__)
@@ -55,6 +101,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -68,7 +115,7 @@ with SB (
     page_source = sb.get_page_source()
     time.sleep(3)
     tree = html.fromstring(page_source)
-    project_nodes = tree.xpath("//table[@class='rpfbids']/tbody/tr[position()>1]//table[contains(normalize-space(),'Request for Proposals - Trillium Trailhead Construction Project')]/preceding-sibling::table")
+    project_nodes = tree.xpath("//table[@class='rpfbids']//table/tbody/tr[.//a]")
     
     #Creating a top level directory which consists the top level infomation common for all the bids in one websites
     bid_details = {
@@ -90,15 +137,17 @@ with SB (
         page_source = sb.get_page_source()
         sb.sleep(3)
         tree = html.fromstring(page_source)
+        
         main_container = tree.xpath("//main[@id='freeform-main']")
-        date_text = main_container[0].xpath(".//div[@id='post']//strong[contains(normalize-space(),'Close Date')]/following-sibling::text()[1]")
-        if date_text:
-            bid_due_date = date_text[0].strip()
-        else:
-            date_text = main_container[0].xpath(".//span[contains(normalize-space(),'Interested firms shall submit a proposal via email by')]/strong")
+        if date_text := main_container[0].xpath(f".//div[@id='post']//strong[contains(normalize-space(),'Proposal Due Date') or contains(normalize-space(),'Close Date')]/following-sibling::node()[self::* or self::text()][normalize-space()][1]"):
+            bid_due_date = date_text[0].strip() if isinstance(date_text[0], str) else date_text[0].text_content().strip()
+        elif date_text := main_container[0].xpath(".//span[contains(normalize-space(),'Interested firms shall submit a proposal via email by')]/strong"):
+            
             bid_due_date = date_text[0].text_content().strip()
             bid_due_date = bid_due_date.split(",",1)[-1].strip()
-    
+        else:
+            print(f"{node_idx} has no bid due date")
+            continue
         formatted_date = regex_date_filter(bid_due_date)
 
         date_obj = None
@@ -123,8 +172,8 @@ with SB (
             bid_no = bid_title.split("-",1)[-1][:25]
         
 
-        print(formatted_date)
-        print(f"Bid Title: {bid_title}\nBid No: {bid_no}")
+        
+        print(f"Bid Title: {bid_title}\nBid No: {bid_no}\nBid Due Date: {formatted_date}")
         
         bid_details[node_idx] = {
                             "bid_no": bid_no,
@@ -133,8 +182,8 @@ with SB (
                             "agency_name": module_name,
                             "files_info": {}
         }
-        all_links = main_container[0].xpath("//div[@id='post']//a")
-
+        all_links = main_container[0].xpath(".//div[@id='post']//a")
+        print(len(all_links))
         notice_filename = f"{bid_title.replace(' ','_').replace('#','')}_bid_notice.pdf"
         notice_path = os.path.join(download_path, notice_filename)
         os.makedirs(download_path, exist_ok=True)
@@ -189,12 +238,22 @@ with SB (
             file_url = urljoin("https://www.cityofsancarlos.org/",file_url)
             
 
-            if not is_downloadable_file(file_url):
+            if not is_downloadable_file(url = file_url, sb = sb, debug = True):
                 print(f"Not a File Link: {file_url}")
                 continue
             download_name = file_url.split("/")[-1]
             print(download_name)
             file_hash = generate_md5_hash(ecgain = ecgains, bidno = bid_no, filename = download_name )
+            try:
+                session, _ = create_database_session(database_url=smi_data_url)
+                is_duplicate_hash = check_for_duplicate_hash(session=session, hash=file_hash)
+                session.close()
+                if is_duplicate_hash:
+                    print("Hash Duplication found")
+                    continue
+            except Exception as e:
+                print(f"Session creation failed {e}")
+                continue
             # create a session of database to check for duplication of hash and kill the session immediately
             
             new_file_index = len(bid_details[node_idx]["files_info"]) + 1
@@ -225,9 +284,9 @@ with SB (
             json.dump(bid_details, json_file, indent=4, ensure_ascii=False)
 
         print(f"JSON saved to: {json_path}")
-        disconnect_vpn()
-        time.sleep(5)
-        bid_counts = extract_from_json_and_add_to_db(
+        
+        
+        bid_counts = extract_from_json_and_insert(
             json_path=json_path,
             db_url=smi_data_url,
             region_name=region_name,
