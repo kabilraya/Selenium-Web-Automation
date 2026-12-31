@@ -13,7 +13,7 @@ from kabil_utils.get_env import get_env
 from kabil_utils.md5_generator import generate_md5_hash
 from kabil_utils.session_creator import create_database_session
 from kabil_utils.db_duplicate_hash_checker import check_for_duplicate_hash
-from functions import download_files, regex_date_filter, save_nodes_as_pdf,is_downloadable_file
+from functions import download_files, regex_date_filter,is_downloadable_file
 from urllib.parse import urljoin,quote
 from datetime import datetime
 from model.smi_model import SMI
@@ -102,6 +102,7 @@ with SB (
     xvfb=False,
     guest_mode=False,
     disable_features = "ChromePDFViewer",
+    chromium_arg="--disable-popup-blocking",
     external_pdf = True,
     locale = "en",
 ) as sb:
@@ -165,7 +166,7 @@ with SB (
         for directed_link in directed_links:
             directed_url = directed_link.get("href","").strip()
             directed_url = urljoin("https://www.carvercountymn.gov/",directed_url)
-            sb.uc_open_with_reconnect(directed_url)
+            sb.uc_open(directed_url)
             sb.sleep(3)
             sb.uc_gui_click_captcha()
             sb.sleep(3)
@@ -174,46 +175,7 @@ with SB (
             page_source = sb.get_page_source()
             sb.sleep(2)
             tree = html.fromstring(page_source)
-            notice_filename = re.sub(r'[\\/:*?"<>|&#\s]+', "_", bid_title).strip("._") + "_bid_notice.pdf"
-            notice_path = os.path.join(download_path, notice_filename)
-            os.makedirs(download_path, exist_ok=True)
-
-            notice_hash = generate_md5_hash(ecgain=ecgains, bidno=bid_no, filename=notice_filename)
-            info_table = "//h2[@class='detail-title'] | //ul[@class='detail-list'] | //div[@class='detail-content']"
             
-            
-            is_duplicate_hash = False
-            try:
-                session, _ = create_database_session(database_url=smi_data_url)
-                is_duplicate_hash = check_for_duplicate_hash(session=session, hash=notice_hash)
-                session.close()
-            except Exception as e:
-                print(f"Session creation failed {e}")
-
-            if is_duplicate_hash:
-                print("Hash Duplication found for notice PDF")
-            else:
-                save_nodes_as_pdf(
-                                                         
-                            xpath=info_table,
-                            tree=tree,
-                            output_path=notice_path,                               
-                            base_url="https://www.carvercountymn.gov/",
-                )
-    
-                if os.path.exists(notice_path):
-                    mb_size = os.path.getsize(notice_path) / (1024 * 1024)
-                    new_file_index = len(bid_details[node_idx]["files_info"]) + 1
-                    bid_details[node_idx]["files_info"][new_file_index] = {
-                        "file_name": notice_filename,
-                        "sanitized_file_name": notice_filename,
-                        "file_url": directed_url,
-                        "file_size": f"{mb_size:.5f} MB",
-                        "md5_hash": notice_hash,
-                        "iconverted": 0
-                    }
-                else:
-                    print("Notice PDF was not created — no tables matched, skipping dictionary update")
             file_links = tree.xpath("//div[@class='detail-content']//a[not(contains(@href,'mailto')) and not(contains(@href,'microsoft')) and not(contains(@href,'google')) and not(contains(@href,'sharepoint'))]")
             print(len(file_links))
 
